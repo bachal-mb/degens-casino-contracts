@@ -55,7 +55,7 @@ contract PromoInvariants is PromoFixture {
         for (uint256 i = 0; i < 1_000; i++) {
             uint256 r = uint256(keccak256(abi.encode("promo", i)));
             uint256 pick = r % 10;
-            if (pick < 2) handler.claimAndBet(r >> 8, r >> 16, r >> 24, uint8(r >> 32));
+            if (pick < 2) handler.claimAndBet(r >> 8, r >> 16, r >> 24, uint8(r >> 32), r >> 40);
             else if (pick < 4) handler.placeFreeBet(r >> 8, r >> 16, r >> 24, uint8(r >> 32));
             else if (pick == 4) handler.settle(r >> 8);
             else if (pick == 5) handler.refundFreeBet(r >> 8, (r >> 16) % 2 == 0);
@@ -68,7 +68,9 @@ contract PromoInvariants is PromoFixture {
         console2.log("restored", handler.restored());
         assertGt(handler.grants(), 5);
         assertGt(handler.placed(), 20);
-        assertGt(handler.restored(), 3);
+        // >= 3: grants of 5-20 LAX (SPEC 10.27) take a different path than fixed 5 LAX grants did (4 restores then, 3 now).
+        // This walk proves each path is reachable; the invariant runs exercise refunds in depth.
+        assertGe(handler.restored(), 3);
         invariant_heldCoversOutstandingCredit();
         invariant_theCountNeverExceedsTheRealBalance();
         invariant_outstandingCreditIsEveryPlayersUnexpiredDayCredit();

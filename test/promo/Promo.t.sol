@@ -24,7 +24,9 @@ contract PromoTest is PromoFixture {
     }
 
     function test_constantsMatchTheSpec() public view {
-        assertEq(promo.GRANT(), 5 ether);
+        (uint256 minGrant, uint256 maxGrant) = promo.grantRange();
+        assertEq(minGrant, 5 ether);
+        assertEq(maxGrant, 20 ether);
         assertEq(promo.CREDIT_LIFETIME(), 7 days);
         assertEq(promo.VALUE_CAP_BPS(), 7_000);
         assertEq(promo.WITHDRAWAL_DELAY(), 48 hours);
@@ -36,9 +38,22 @@ contract PromoTest is PromoFixture {
 
     function test_deployRejectsAGrantCapOutsideOneToAThousand() public {
         vm.expectRevert(abi.encodeWithSelector(IDegensPromo.CapOutOfRange.selector, 0));
-        new DegensPromo(owner, address(house), voucherSigner, guardian, 0);
+        new DegensPromo(owner, address(house), voucherSigner, guardian, 0, MAX_GRANTS);
         vm.expectRevert(abi.encodeWithSelector(IDegensPromo.CapOutOfRange.selector, 1001));
-        new DegensPromo(owner, address(house), voucherSigner, guardian, 1001);
+        new DegensPromo(owner, address(house), voucherSigner, guardian, 1001, MAX_GRANTS);
+    }
+
+    function test_deployRejectsAMaxGrantsOutsideOneToTenThousand() public {
+        vm.expectRevert(abi.encodeWithSelector(IDegensPromo.MaxGrantsOutOfRange.selector, 0));
+        new DegensPromo(owner, address(house), voucherSigner, guardian, 100, 0);
+        vm.expectRevert(abi.encodeWithSelector(IDegensPromo.MaxGrantsOutOfRange.selector, 10_001));
+        new DegensPromo(owner, address(house), voucherSigner, guardian, 100, 10_001);
+    }
+
+    function test_deploySetsTheMaxGrantsAndNoneAreMadeYet() public view {
+        (uint256 total, uint256 max) = promo.grants();
+        assertEq(total, 0);
+        assertEq(max, MAX_GRANTS);
     }
 
     function test_deployRejectsALithoHouse() public {
@@ -46,7 +61,7 @@ contract PromoTest is PromoFixture {
             new MockHouseAsset(address(0))
         );
         vm.expectRevert();
-        new DegensPromo(owner, lithoHouse, voucherSigner, guardian, 100);
+        new DegensPromo(owner, lithoHouse, voucherSigner, guardian, 100, MAX_GRANTS);
     }
 
     function test_eip712DomainIsDegensCasinoFreeBetsOnThisChain() public view {
@@ -69,8 +84,8 @@ contract PromoTest is PromoFixture {
             0xe1f0722a07c1d4da9adb7340bb2f87d7c4d82935515d16965332a4b3879532c1
         );
         assertEq(
-            keccak256("Voucher(address player,uint256 expiresAt)"),
-            0xdd8caf7d83c3957825510c137eb7e281d4f5ceff0f202794cb3d33c67ed72a1d
+            keccak256("Voucher(address player,uint256 amount,uint256 expiresAt)"),
+            0x097a14877566c81340e4838e2990044ddcafebb365f207ec7fa741e55f0229ba
         );
     }
 
@@ -143,7 +158,7 @@ contract PromoTest is PromoFixture {
         IDegensPromo.FreeBet memory r = _request(alice, "Coin Flip", 0, 1, 1);
         _claimWith(_voucher(alice), bobKey, r, abi.encodeWithSelector(IDegensPromo.BadVoucher.selector));
         _claimWith(_voucher(bob), signerKey, r, abi.encodeWithSelector(IDegensPromo.BadVoucher.selector));
-        IDegensPromo.Voucher memory old = IDegensPromo.Voucher(alice, block.timestamp);
+        IDegensPromo.Voucher memory old = IDegensPromo.Voucher(alice, 5 ether, block.timestamp);
         _claimWith(old, signerKey, r, abi.encodeWithSelector(IDegensPromo.VoucherExpired.selector, block.timestamp));
     }
 
@@ -170,7 +185,7 @@ contract PromoTest is PromoFixture {
     }
 
     function test_aGrantNeedsFiveUnallocatedLax() public {
-        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 100);
+        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 100, MAX_GRANTS);
         gw.mint(address(promo), 9 ether);
         promo.sync();
         _claimAndBet(_request(alice, "Coin Flip", 0, 1, 1)); // 5 of 9 allocated
@@ -180,7 +195,7 @@ contract PromoTest is PromoFixture {
     }
 
     function test_theDailyGrantCapResetsAtMidnight() public {
-        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 1);
+        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 1, MAX_GRANTS);
         gw.mint(address(promo), POOL);
         promo.sync();
         _claimAndBet(_request(alice, "Coin Flip", 0, 1, 1));
@@ -192,6 +207,88 @@ contract PromoTest is PromoFixture {
         _claimAndBet(_request(bob, "Coin Flip", 0, 1, 1));
         (uint256 used,,) = promo.grantsToday();
         assertEq(used, 1);
+    }
+
+    // ================================================================ random grants (5-20 LAX) and the max grants
+
+    function test_theVoucherNamesTheGrantFromFiveToTwentyLax() public {
+        uint256 expiresAt = block.timestamp + 7 days;
+        vm.expectEmit(address(promo));
+        emit IDegensPromo.GrantClaimed(alice, 20 ether, expiresAt);
+        _claimAndBet(_request(alice, "Dice", 5000, 5, 1), 20 ether);
+        (uint256 credit,,) = promo.creditOf(alice);
+        assertEq(credit, 15 ether);
+        (, uint256 outstanding, uint256 unallocated) = promo.pool();
+        assertEq(outstanding, 15 ether);
+        assertEq(unallocated, POOL - 20 ether);
+        _claimAndBet(_request(bob, "Dice", 5000, 1, 1), 13 ether);
+        (credit,,) = promo.creditOf(bob);
+        assertEq(credit, 12 ether);
+    }
+
+    function test_aGrantOutsideFiveToTwentyWholeLaxIsRefused() public {
+        IDegensPromo.FreeBet memory r = _request(alice, "Coin Flip", 0, 1, 1);
+        _claimWith(_voucher(alice, 4 ether), signerKey, r, abi.encodeWithSelector(IDegensPromo.GrantOutOfRange.selector, 4 ether));
+        _claimWith(_voucher(alice, 21 ether), signerKey, r, abi.encodeWithSelector(IDegensPromo.GrantOutOfRange.selector, 21 ether));
+        _claimWith(_voucher(alice, 5.5 ether), signerKey, r, abi.encodeWithSelector(IDegensPromo.GrantOutOfRange.selector, 5.5 ether));
+        _claimWith(_voucher(alice, 0), signerKey, r, abi.encodeWithSelector(IDegensPromo.GrantOutOfRange.selector, 0));
+    }
+
+    function test_theSignatureCoversTheAmount() public {
+        IDegensPromo.FreeBet memory r = _request(alice, "Coin Flip", 0, 1, 1);
+        IDegensPromo.Voucher memory v = _voucher(alice, 5 ether);
+        bytes memory vs = _sig(signerKey, _voucherDigest(v));
+        bytes memory rs = _sig(aliceKey, _freeBetDigest(r));
+        v.amount = 20 ether; // the player raises the amount after signing
+        vm.expectRevert(IDegensPromo.BadVoucher.selector);
+        promo.claimAndBet(v, vs, r, rs);
+    }
+
+    function test_aGrantNeedsItsWholeAmountUnallocated() public {
+        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 100, MAX_GRANTS);
+        gw.mint(address(promo), 30 ether);
+        promo.sync();
+        _claimAndBet(_request(alice, "Coin Flip", 0, 1, 1), 20 ether); // 20 of 30 allocated
+        _claimWith(
+            _voucher(bob, 11 ether), signerKey, _request(bob, "Coin Flip", 0, 1, 1), abi.encodeWithSelector(IDegensPromo.PromoRunOut.selector, 10 ether)
+        );
+        _claimAndBet(_request(bob, "Coin Flip", 0, 1, 1), 10 ether); // exactly what's left
+    }
+
+    function test_claimsStopAtTheMaxGrants() public {
+        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 100, 1);
+        gw.mint(address(promo), POOL);
+        promo.sync();
+        _claimAndBet(_request(alice, "Coin Flip", 0, 1, 1), 7 ether);
+        (uint256 total, uint256 max) = promo.grants();
+        assertEq(total, 1);
+        assertEq(max, 1);
+        _claimWith(
+            _voucher(bob), signerKey, _request(bob, "Coin Flip", 0, 1, 1), abi.encodeWithSelector(IDegensPromo.GrantsExhausted.selector, 1)
+        );
+        vm.prank(owner);
+        promo.setMaxGrants(2);
+        _claimAndBet(_request(bob, "Coin Flip", 0, 1, 1));
+        (total,) = promo.grants();
+        assertEq(total, 2);
+    }
+
+    function test_onlyTheOwnerSetsTheMaxGrantsWithinItsBounds() public {
+        vm.expectRevert(IDegensPromo.NotOwner.selector);
+        promo.setMaxGrants(500);
+        _claimAndBet(_request(alice, "Coin Flip", 0, 1, 1));
+        _claimAndBet(_request(bob, "Coin Flip", 0, 1, 1));
+        vm.startPrank(owner);
+        vm.expectRevert(abi.encodeWithSelector(IDegensPromo.MaxGrantsOutOfRange.selector, 1));
+        promo.setMaxGrants(1); // below the 2 already made
+        vm.expectRevert(abi.encodeWithSelector(IDegensPromo.MaxGrantsOutOfRange.selector, 10_001));
+        promo.setMaxGrants(10_001);
+        vm.expectEmit(address(promo));
+        emit IDegensPromo.MaxGrantsSet(2);
+        promo.setMaxGrants(2);
+        vm.stopPrank();
+        (, uint256 max) = promo.grants();
+        assertEq(max, 2);
     }
 
     // ================================================================ later free bets

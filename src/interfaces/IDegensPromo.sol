@@ -28,9 +28,10 @@ interface IDegensPromo {
     }
 
     /// @notice Signed by the voucher endpoint's key (ticket 15); never shown in a player's wallet.
-    ///         Voucher(address player,uint256 expiresAt)
+    ///         Voucher(address player,uint256 amount,uint256 expiresAt)
     struct Voucher {
         address player;
+        uint256 amount; // the grant: a whole number of LAX from 5 to 20, picked at random by the endpoint
         uint256 expiresAt; // 24 hours after signing
     }
 
@@ -38,7 +39,7 @@ interface IDegensPromo {
     // Anyone (the relayer, or the player)
     // =====================================================================
 
-    /// @notice The player's first free bet: redeems the voucher (grant GRANT of credit, expiring CREDIT_LIFETIME
+    /// @notice The player's first free bet: redeems the voucher (grant voucher.amount of credit, expiring CREDIT_LIFETIME
     ///         from now) and places the bet in one transaction, so nobody can start a player's expiry early.
     function claimAndBet(
         Voucher calldata voucher,
@@ -71,6 +72,9 @@ interface IDegensPromo {
     /// @notice Grants allowed per UTC day, 1-1,000.
     function setDailyGrantCap(uint256 cap) external;
 
+    /// @notice The most grants ever made ("first 1000 users"), 1-10,000 and never below grants already made.
+    function setMaxGrants(uint256 max) external;
+
     /// @notice Announces a withdrawal of unallocated pool LAX to `to`. Only one may be pending.
     function announceWithdrawal(address to, uint256 amount) external;
 
@@ -102,6 +106,12 @@ interface IDegensPromo {
     function pool() external view returns (uint256 held, uint256 outstandingCredit, uint256 unallocated);
 
     function grantsToday() external view returns (uint256 used, uint256 cap, uint256 resetsAt);
+
+    /// @notice Grants ever made, and the most there will be.
+    function grants() external view returns (uint256 total, uint256 max);
+
+    /// @notice The smallest and largest grant a voucher may name: 5 and 20 LAX.
+    function grantRange() external pure returns (uint256 min, uint256 max);
 
     function claimsPaused() external view returns (bool);
 
@@ -138,8 +148,6 @@ interface IDegensPromo {
 
     function LAX() external view returns (address);
 
-    function GRANT() external pure returns (uint256); // 5 LAX
-
     function CREDIT_LIFETIME() external pure returns (uint256); // 7 days
 
     function VALUE_CAP_BPS() external pure returns (uint256); // 7,000 = 0.7
@@ -165,6 +173,8 @@ interface IDegensPromo {
 
     event DailyGrantCapSet(uint256 cap);
 
+    event MaxGrantsSet(uint256 max);
+
     event WithdrawalAnnounced(address indexed to, uint256 amount, uint256 executableAt);
 
     event WithdrawalCancelled(address indexed to, uint256 amount);
@@ -184,6 +194,8 @@ interface IDegensPromo {
     error BadVoucher(); // not from the current signer, or names another player
     error VoucherExpired(uint256 expiresAt);
     error AlreadyGranted(address player);
+    error GrantOutOfRange(uint256 amount); // the voucher names less than 5, more than 20, or not whole LAX
+    error GrantsExhausted(uint256 maxGrants);
 
     // free bet
     error NoCredit(address player); // never granted: the first free bet needs claimAndBet
@@ -205,6 +217,7 @@ interface IDegensPromo {
     error NotOwner();
     error NotGuardian();
     error CapOutOfRange(uint256 cap);
+    error MaxGrantsOutOfRange(uint256 max);
     error WithdrawalPending();
     error NoWithdrawalPending();
     error WithdrawalNotReady(uint256 executableAt);

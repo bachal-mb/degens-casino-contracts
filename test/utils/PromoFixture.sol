@@ -15,6 +15,7 @@ abstract contract PromoFixture is HouseFixture {
     uint256 internal aliceKey = uint256(keccak256(abi.encodePacked("alice")));
     uint256 internal bobKey = uint256(keccak256(abi.encodePacked("bob")));
     uint256 internal constant POOL = 500 ether;
+    uint256 internal constant MAX_GRANTS = 1000;
 
     function _litho() internal pure override returns (bool) {
         return false;
@@ -26,7 +27,7 @@ abstract contract PromoFixture is HouseFixture {
         assertEq(vm.addr(aliceKey), alice);
         assertEq(vm.addr(bobKey), bob);
         voucherSigner = vm.addr(signerKey);
-        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 100);
+        promo = new DegensPromo(owner, address(house), voucherSigner, guardian, 100, MAX_GRANTS);
         gw.mint(address(promo), POOL);
         promo.sync();
     }
@@ -78,11 +79,13 @@ abstract contract PromoFixture is HouseFixture {
         string memory json = string.concat(
             '{"types":{',
             DOMAIN_TYPE,
-            ',"Voucher":[{"name":"player","type":"address"},{"name":"expiresAt","type":"uint256"}]},',
+            ',"Voucher":[{"name":"player","type":"address"},{"name":"amount","type":"uint256"},{"name":"expiresAt","type":"uint256"}]},',
             '"primaryType":"Voucher",',
             _domainJson(),
             ',"message":{"player":"',
             vm.toString(v.player),
+            '","amount":"', // quoted: forge's JSON reads bare numbers only up to 64 bits, and 20 LAX is 2e19 wei
+            vm.toString(v.amount),
             '","expiresAt":',
             vm.toString(v.expiresAt),
             "}}"
@@ -106,8 +109,13 @@ abstract contract PromoFixture is HouseFixture {
         r = IDegensPromo.FreeBet(player, game, choice, stakeLAX, rounds, nonceSeq++, block.timestamp + 10 minutes);
     }
 
+    /// A 5 LAX voucher, the smallest grant, so the older tests' arithmetic holds; _voucher(p, amount) for others.
     function _voucher(address player) internal view returns (IDegensPromo.Voucher memory) {
-        return IDegensPromo.Voucher(player, block.timestamp + 24 hours);
+        return _voucher(player, 5 ether);
+    }
+
+    function _voucher(address player, uint256 amount) internal view returns (IDegensPromo.Voucher memory) {
+        return IDegensPromo.Voucher(player, amount, block.timestamp + 24 hours);
     }
 
     function _keyOf(address player) internal view returns (uint256) {
@@ -118,7 +126,11 @@ abstract contract PromoFixture is HouseFixture {
 
     /// The first free bet: a voucher from the endpoint's key plus the player's signed request, sent by the relayer.
     function _claimAndBet(IDegensPromo.FreeBet memory r) internal returns (uint256) {
-        IDegensPromo.Voucher memory v = _voucher(r.player);
+        return _claimAndBet(r, 5 ether);
+    }
+
+    function _claimAndBet(IDegensPromo.FreeBet memory r, uint256 amount) internal returns (uint256) {
+        IDegensPromo.Voucher memory v = _voucher(r.player, amount);
         bytes memory vs = _sig(signerKey, _voucherDigest(v));
         bytes memory rs = _sig(_keyOf(r.player), _freeBetDigest(r));
         vm.prank(settler);

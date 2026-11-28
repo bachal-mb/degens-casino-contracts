@@ -52,16 +52,17 @@ contract PromoHandler is Test {
 
     // ---------------------------------------------------------------- actions
 
-    function claimAndBet(uint256 who, uint256 gameSeed, uint256 stakeSeed, uint8 rounds) external {
+    function claimAndBet(uint256 who, uint256 gameSeed, uint256 stakeSeed, uint8 rounds, uint256 amountSeed) external {
         address p = players[who % players.length];
+        uint256 amount = (5 + amountSeed % 16) * 1 ether; // any grant the endpoint may pick: 5-20 LAX
         (IDegensPromo.FreeBet memory r, bytes memory rs) = _request(p, gameSeed, stakeSeed, rounds, 5);
-        (IDegensPromo.Voucher memory v, bytes memory vsig) = _voucher(p);
+        (IDegensPromo.Voucher memory v, bytes memory vsig) = _voucher(p, amount);
         (,, bool wasGranted) = promo.creditOf(p);
         try promo.claimAndBet(v, vsig, r, rs) returns (uint256 id) {
             if (wasGranted) grantedTwice = true;
             grants++;
             ghostExpiry[p] = block.timestamp + 7 days;
-            ghostCredit[p] = 5 ether - r.stakeLAX * r.rounds * 1 ether;
+            ghostCredit[p] = amount - r.stakeLAX * r.rounds * 1 ether;
             _placed(id);
         } catch {}
     }
@@ -167,8 +168,8 @@ contract PromoHandler is Test {
         return (names[g], uint32(c % (g == 2 ? 4 : 2)));
     }
 
-    function _voucher(address p) internal view returns (IDegensPromo.Voucher memory v, bytes memory sig) {
-        v = IDegensPromo.Voucher(p, block.timestamp + 1 days);
+    function _voucher(address p, uint256 amount) internal view returns (IDegensPromo.Voucher memory v, bytes memory sig) {
+        v = IDegensPromo.Voucher(p, amount, block.timestamp + 1 days);
         sig = _sign(signerKey, _digest(_voucherHash(v)));
     }
 
@@ -208,7 +209,7 @@ contract PromoHandler is Test {
     }
 
     function _voucherHash(IDegensPromo.Voucher memory v) internal pure returns (bytes32) {
-        return keccak256(abi.encode(keccak256("Voucher(address player,uint256 expiresAt)"), v.player, v.expiresAt));
+        return keccak256(abi.encode(keccak256("Voucher(address player,uint256 amount,uint256 expiresAt)"), v.player, v.amount, v.expiresAt));
     }
 
     function _digest(bytes32 structHash) internal view returns (bytes32) {

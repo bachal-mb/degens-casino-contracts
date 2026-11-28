@@ -9,7 +9,9 @@ import {LaxGateway} from "./lib/LaxGateway.sol";
 /// @notice Holds the promo pool and players' free-bet credit, and bets through the LAX house as an ordinary bettor:
 ///         betFor(..., payoutTo = the player, winningsOnly = true). SPEC 3.4; README "Promo" is normative.
 contract DegensPromo is IDegensPromo {
-    uint256 internal constant _GRANT = 5 ether;
+    uint256 internal constant _MIN_GRANT = 5 ether; // a grant is a whole number of LAX in [5, 20]: the voucher names it
+    uint256 internal constant _MAX_GRANT = 20 ether;
+    uint256 internal constant _MAX_TOTAL_GRANTS = 10_000; // the most setMaxGrants can allow
     uint256 internal constant _CREDIT_LIFETIME = 7 days;
     uint256 internal constant _VALUE_CAP_BPS = 7_000;
     uint256 internal constant _WITHDRAWAL_DELAY = 48 hours;
@@ -21,7 +23,7 @@ contract DegensPromo is IDegensPromo {
     bytes32 internal constant _FREE_BET_TYPEHASH = keccak256(
         "FreeBet(address player,string game,uint32 choice,uint256 stakeLAX,uint8 rounds,uint256 nonce,uint256 deadline)"
     );
-    bytes32 internal constant _VOUCHER_TYPEHASH = keccak256("Voucher(address player,uint256 expiresAt)");
+    bytes32 internal constant _VOUCHER_TYPEHASH = keccak256("Voucher(address player,uint256 amount,uint256 expiresAt)");
     string internal constant _NAME = "Degens Casino Free Bets";
     string internal constant _VERSION = "1";
 
@@ -37,6 +39,8 @@ contract DegensPromo is IDegensPromo {
     uint256 internal _held;
     uint64 internal _grantDay;
     uint64 internal _grantsUsed;
+    uint64 internal _grantsTotal; // grants ever made; claims stop at _maxGrants ("first 1000 users", 2026-11-28)
+    uint64 internal _maxGrants;
 
     struct Credit {
         uint128 amount;
@@ -58,7 +62,14 @@ contract DegensPromo is IDegensPromo {
 
     Withdrawal internal _withdrawal;
 
-    constructor(address owner_, address house_, address signer_, address guardian_, uint256 dailyGrantCap_) {
+    constructor(
+        address owner_,
+        address house_,
+        address signer_,
+        address guardian_,
+        uint256 dailyGrantCap_,
+        uint256 maxGrants_
+    ) {
         require(owner_ != address(0) && house_ != address(0), "zero address");
         address lax = IDegensHouse(house_).asset();
         require(lax != address(0), "not a LAX house");
@@ -67,6 +78,7 @@ contract DegensPromo is IDegensPromo {
         _lax = lax;
         _lock = 1;
         _setDailyGrantCap(dailyGrantCap_);
+        _setMaxGrants(maxGrants_);
         _signer = signer_;
         emit SignerSet(signer_);
         _guardian = guardian_;
@@ -95,24 +107,28 @@ contract DegensPromo is IDegensPromo {
         FreeBet calldata request,
         bytes calldata requestSignature
     ) external nonReentrant returns (uint256) {
-        bytes32 voucherHash = keccak256(abi.encode(_VOUCHER_TYPEHASH, voucher.player, voucher.expiresAt));
+        bytes32 voucherHash = keccak256(abi.encode(_VOUCHER_TYPEHASH, voucher.player, voucher.amount, voucher.expiresAt));
         address from = _recover(_typedHash(voucherHash), voucherSignature);
         if (from == address(0) || from != _signer || voucher.player != request.player) revert BadVoucher();
         if (block.timestamp >= voucher.expiresAt) revert VoucherExpired(voucher.expiresAt);
+        uint256 grant = voucher.amount;
+        // Bounded here too, so even the voucher key can't grant more than 20 LAX to an address.
+        if (grant < _MIN_GRANT || grant > _MAX_GRANT || grant % 1 ether != 0) revert GrantOutOfRange(grant);
         Credit storage c = _credit[request.player];
         if (c.granted) revert AlreadyGranted(request.player);
         if (_claimsPaused) revert ClaimsArePaused();
+        if (_grantsTotal >= _maxGrants) revert GrantsExhausted(_maxGrants);
         uint256 unallocated = _unallocated();
-        if (unallocated < _GRANT) revert PromoRunOut(unallocated);
+        if (unallocated < grant) revert PromoRunOut(unallocated);
         uint256 day = block.timestamp / 1 days;
         uint256 used = _grantDay == day ? _grantsUsed : 0;
         if (used >= _dailyGrantCap) revert DailyGrantCapReached((day + 1) * 1 days);
 
-        (_grantDay, _grantsUsed) = (uint64(day), uint64(used + 1));
+        (_grantDay, _grantsUsed, _grantsTotal) = (uint64(day), uint64(used + 1), _grantsTotal + 1);
         uint256 expiresAt = block.timestamp + _CREDIT_LIFETIME;
-        (c.amount, c.expiresAt, c.granted) = (uint128(_GRANT), uint64(expiresAt), true);
-        _bucket[expiresAt / 1 days] += _GRANT;
-        emit GrantClaimed(request.player, _GRANT, expiresAt);
+        (c.amount, c.expiresAt, c.granted) = (uint128(grant), uint64(expiresAt), true);
+        _bucket[expiresAt / 1 days] += grant;
+        emit GrantClaimed(request.player, grant, expiresAt);
         return _placeFreeBet(request, requestSignature);
     }
 
@@ -177,6 +193,10 @@ contract DegensPromo is IDegensPromo {
         _setDailyGrantCap(cap);
     }
 
+    function setMaxGrants(uint256 max) external onlyOwner {
+        _setMaxGrants(max);
+    }
+
     function announceWithdrawal(address to, uint256 amount) external onlyOwner {
         if (_withdrawal.executableAt != 0) revert WithdrawalPending();
         uint256 at = block.timestamp + _WITHDRAWAL_DELAY;
@@ -226,6 +246,14 @@ contract DegensPromo is IDegensPromo {
 
     function pool() external view returns (uint256 held, uint256 outstandingCredit, uint256 unallocated) {
         return (_held, _outstanding(), _unallocated());
+    }
+
+    function grants() external view returns (uint256 total, uint256 max) {
+        return (_grantsTotal, _maxGrants);
+    }
+
+    function grantRange() external pure returns (uint256 min, uint256 max) {
+        return (_MIN_GRANT, _MAX_GRANT);
     }
 
     function grantsToday() external view returns (uint256 used, uint256 cap, uint256 resetsAt) {
@@ -287,10 +315,6 @@ contract DegensPromo is IDegensPromo {
 
     function LAX() external view returns (address) {
         return _lax;
-    }
-
-    function GRANT() external pure returns (uint256) {
-        return _GRANT;
     }
 
     function CREDIT_LIFETIME() external pure returns (uint256) {
@@ -393,5 +417,12 @@ contract DegensPromo is IDegensPromo {
         if (cap == 0 || cap > _MAX_GRANT_CAP) revert CapOutOfRange(cap);
         _dailyGrantCap = cap;
         emit DailyGrantCapSet(cap);
+    }
+
+    /// Never below the grants already made, so a lowered cap only stops new claims.
+    function _setMaxGrants(uint256 max) internal {
+        if (max == 0 || max < _grantsTotal || max > _MAX_TOTAL_GRANTS) revert MaxGrantsOutOfRange(max);
+        _maxGrants = uint64(max);
+        emit MaxGrantsSet(max);
     }
 }
