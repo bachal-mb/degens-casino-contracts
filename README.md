@@ -2,7 +2,7 @@
 
 The on-chain half of [Degens Casino](https://casino.degens.lt), for Lithosphere mainnet (chain 9005): the source of the house and promo contracts, published so players can check the code behind every bet.
 
-- **Deployed addresses:** added here once the contracts are live on mainnet.
+- **Deployed addresses:** live on Lithosphere mainnet (chain 9005) since 2026-11-30, from this repository's code (commit `3a74d76`). See [Deployed on mainnet](#deployed-on-mainnet).
 - **Verifying a deployment:** build with the settings below and compare the runtime bytecode. The files are kept byte for byte as compiled (`.gitattributes` turns line-ending conversion off), because the bytecode's metadata hashes the exact source.
 - **Licence:** MIT ([`LICENSE`](LICENSE)). The vendored code keeps its own MIT licences ([`src/vendor/README.md`](src/vendor/README.md)).
 - **About the references in comments:** "SPEC 3.7", "ticket 08" and milestones such as M1 point to the build's private design notes, which aren't published. The contracts, tests and this README stand on their own.
@@ -18,6 +18,20 @@ The on-chain half of [Degens Casino](https://casino.degens.lt), for Lithosphere 
 - **Compiler:** solc 0.8.24, `evm_version = shanghai`, legacy pipeline, optimizer at 200 runs.
 - **Size:** the house is 24,242 of the 24,576 bytes allowed, and a test enforces the limit.
 - **No proxy, no upgrade, no owner transfer.**
+
+## Deployed on mainnet
+
+Lithosphere mainnet, chain 9005, 2026-11-30, from one fresh deployer (`0xB42b37903326758fCE0657B7302C25c7B69226d2`, nonces 0, 1 and 2).
+
+| Contract | Address | Creation |
+|---|---|---|
+| LAX house (`DegensHouse`, `asset` = LAX `0x29147bEbb1C49C3a54aA464137611FE708886df3`) | [`0x0039709fa9c333ea4058FDB7cACDc2939B353E2a`](https://lithoscan.ai/address/0x0039709fa9c333ea4058FDB7cACDc2939B353E2a) | block 15,683,396, [tx](https://lithoscan.ai/txs/0x10fb842fcda77c0e3d4592835cf8fac7e83c498b8edeab4ced300d88d9b9431d) |
+| LITHO house (`DegensHouse`, `asset` = `address(0)`) | [`0xF7c06BB584A06b1589185dB33D4b423C7F8214EC`](https://lithoscan.ai/address/0xF7c06BB584A06b1589185dB33D4b423C7F8214EC) | block 15,683,401, [tx](https://lithoscan.ai/txs/0x3b3c1315b09d54d898be2a46972a9196014d8f41b53d5da91232034560a9dac9) |
+| Free bets (`DegensPromo`, house = the LAX house) | [`0xF78aF4a53Db8c133359132ca89af9aEa00e03ECF`](https://lithoscan.ai/address/0xF78aF4a53Db8c133359132ca89af9aEa00e03ECF) | block 15,683,405, [tx](https://lithoscan.ai/txs/0x3acd08ed53a4888067363806d56505247e7b10750edc3e6ac585d8802e723300) |
+
+- **Owner of all three:** the casino's LithoVault multisig, `0x6E919ba2ea21D85b22888058b991642e7072E753`. Every owner action (limits, funding, withdrawals, the guardian) is a vault proposal approved by its human signers.
+- **Guardian:** `0x0e07F450E52E27fAaFB61389647F03C7B496C070`. It can only pause new bets and claims; unpausing needs the vault.
+- **Checked after the deploy:** each contract's runtime code equals this build outside its immutables, and equals a creation `eth_call` of the build with the constructor arguments. Every constructor value reads back: owner, guardian, asset, the limit bounds and launch limits, the drand evmnet key, and for the promo its signer, house, daily grant cap (100), `maxGrants` (1,000), the 5–20 LAX grant range and its LAX allowance to the house.
 
 ## Build and test
 
